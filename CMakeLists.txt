@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 # This must be set before project().
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(RetroVerb224 VERSION 1.0.0)
+project(RetroVerb224 VERSION 1.2.0)
 
 include(FetchContent)
 FetchContent_Declare(
@@ -23,7 +23,7 @@ juce_add_plugin(RetroVerb224
     PLUGIN_MANUFACTURER_CODE Keis
     PLUGIN_CODE             RV24
     FORMATS                 VST3 AU Standalone
-    PRODUCT_NAME            "Retro Verb 224"
+    PRODUCT_NAME            "ReviVerb 224"
     DESCRIPTION             "Digital reverb in the style of a classic 1978 hardware digital reverb (modulated tank, Hall / Plate / Room programs)"
     IS_SYNTH                FALSE
     NEEDS_MIDI_INPUT        FALSE
@@ -37,7 +37,7 @@ juce_add_plugin(RetroVerb224
 
 juce_generate_juce_header(RetroVerb224)
 
-target_sources(RetroVerb224 PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+target_sources(RetroVerb224 PRIVATE Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h)
 
 target_compile_definitions(RetroVerb224 PUBLIC
     JUCE_WEB_BROWSER=0
@@ -50,22 +50,37 @@ target_link_libraries(RetroVerb224
 
 # Optional headless DSP test harness (not part of the shipped plugin build;
 # the GitHub workflow does not enable it).
-option(RETRO_VERB_224_BUILD_TESTS "Build the Retro Verb RM DSP test harness" OFF)
+option(RETRO_VERB_224_BUILD_TESTS "Build the ReviVerb 224 DSP test harness" OFF)
 if(RETRO_VERB_224_BUILD_TESTS)
-    juce_add_console_app(RetroVerb224Test PRODUCT_NAME "RetroVerb224Test" VERSION 1.0.0)
+    juce_add_console_app(RetroVerb224Test PRODUCT_NAME "RetroVerb224Test" VERSION 1.2.0)
     juce_generate_juce_header(RetroVerb224Test)
     target_sources(RetroVerb224Test PRIVATE
-        Test/TestMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+        Test/TestMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h)
     target_compile_definitions(RetroVerb224Test PRIVATE
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
-        JucePlugin_Name="Retro Verb 224"
+        JUCE_MODAL_LOOPS_PERMITTED=1
+        JucePlugin_Name="ReviVerb 224"
         JucePlugin_Desc="Digital reverb"
         JucePlugin_Manufacturer="keiso"
         JucePlugin_ManufacturerCode=0x4b656973
         JucePlugin_PluginCode=0x52563234
-        JucePlugin_VersionString="1.0.0")
+        JucePlugin_VersionString="1.2.0")
     target_link_libraries(RetroVerb224Test
         PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()
+
+# UI capture tool (Linux local check): renders the editor without a
+# window frame to ui-capture.png in the project folder. Build with
+# -DRETRO_VERB_224_BUILD_CAPTURE=ON, run the console app from the project
+# folder, then LOOK at the PNG for overflow / overlap / clipped
+# labels (standing rule, 2026-12-07).
+option(RETRO_VERB_224_BUILD_CAPTURE "Build the UI capture tool" OFF)
+if(RETRO_VERB_224_BUILD_CAPTURE)
+    juce_add_console_app(RetroVerb224Capture PRODUCT_NAME "RetroVerb224Capture" VERSION 1.2.0)
+    juce_generate_juce_header(RetroVerb224Capture)
+    target_sources(RetroVerb224Capture PRIVATE Tools/CaptureMain.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/ParameterSnapshot.h)
+    target_compile_definitions(RetroVerb224Capture PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="ReviVerb 224" JucePlugin_Desc="Digital reverb" JucePlugin_Manufacturer="keiso" JucePlugin_ManufacturerCode=0x4b656973 JucePlugin_PluginCode=0x52563234 JucePlugin_VersionString="1.2.0")
+    target_link_libraries(RetroVerb224Capture PRIVATE juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
