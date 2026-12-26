@@ -105,7 +105,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout RetroVerb224AudioProcessor::
             .withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " dB"; })));
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { presetParameterID, 1 }, "Preset",
-        juce::StringArray { "Init", "Vocal Hall", "80s Plate", "Small Room", "Long Hall" }, 0));
+        juce::StringArray { "Init", "Vocal Hall", "80s Plate", "Small Room", "Long Hall",
+                            "Concert Hall B", "Concert Hall A", "Large Hall B", "Vocal Plate",
+                            "Percussion Plate", "Acoustic Chamber", "Room A",
+                            "Constant Density Plate" }, 0));
     return layout;
 }
 
@@ -115,11 +118,122 @@ void RetroVerb224AudioProcessor::setParameterValue (const char* parameterID, flo
         param->setValueNotifyingHost (param->convertTo0to1 (plainValue));
 }
 
+//==============================================================================
+// Parameter snapshots: every parameter except the preset selector.
+// Used by the user presets and the A/B slots. Message thread only
+// (applying goes through setValueNotifyingHost).
+
+namespace
+{
+const char* const snapshotParameterIDs[] = {
+    RetroVerb224AudioProcessor::bypassParameterID,
+    RetroVerb224AudioProcessor::programParameterID,
+    RetroVerb224AudioProcessor::decayParameterID,
+    RetroVerb224AudioProcessor::preDelayParameterID,
+    RetroVerb224AudioProcessor::bassDecayParameterID,
+    RetroVerb224AudioProcessor::dampingParameterID,
+    RetroVerb224AudioProcessor::diffusionParameterID,
+    RetroVerb224AudioProcessor::chorusParameterID,
+    RetroVerb224AudioProcessor::lowCutParameterID,
+    RetroVerb224AudioProcessor::highCutParameterID,
+    RetroVerb224AudioProcessor::widthParameterID,
+    RetroVerb224AudioProcessor::mixParameterID,
+    RetroVerb224AudioProcessor::outputParameterID,
+};
+} // namespace
+
+rv224::ParameterSnapshot RetroVerb224AudioProcessor::captureParameterSnapshot()
+{
+    rv224::ParameterSnapshot snapshot;
+    snapshot.initialised = true;
+    for (auto* id : snapshotParameterIDs)
+        if (auto* raw = apvts.getRawParameterValue (id))
+            snapshot.values[id] = raw->load();
+    return snapshot;
+}
+
+void RetroVerb224AudioProcessor::applyParameterSnapshot (const rv224::ParameterSnapshot& snapshot)
+{
+    if (! snapshot.initialised)
+        return;
+    for (auto* id : snapshotParameterIDs)
+    {
+        const auto it = snapshot.values.find (id);
+        if (it != snapshot.values.end())
+            setParameterValue (id, it->second);
+    }
+}
+
+//==============================================================================
+// A/B comparison
+
+void RetroVerb224AudioProcessor::setActiveABSlot (int slot)
+{
+    slot = juce::jlimit (0, 1, slot);
+    if (slot == activeABSlot)
+        return;
+
+    // Auto-keep: the edits made while this slot was active are
+    // captured into the outgoing slot before switching.
+    auto current = captureParameterSnapshot();
+    (activeABSlot == 0 ? abSlotA : abSlotB) = current;
+    activeABSlot = slot;
+
+    auto& incoming = (slot == 0 ? abSlotA : abSlotB);
+    if (! incoming.initialised)
+        incoming = current; // first visit: B starts as a copy of A
+    else
+        applyParameterSnapshot (incoming);
+}
+
+void RetroVerb224AudioProcessor::copyABSlotAToB()
+{
+    // Copying is a slot-only operation: it never applies a snapshot,
+    // switches the active slot, or changes the live parameters. If A
+    // is active, its stored snapshot is first refreshed from the live
+    // settings (the same capture used when switching away from A).
+    // The same refresh also seeds A when neither slot has been used
+    // yet, so B always ends up holding what A currently shows.
+    if (activeABSlot == 0 || ! abSlotA.initialised)
+        abSlotA = captureParameterSnapshot();
+
+    abSlotB = abSlotA;
+}
+
+//==============================================================================
+// User presets (file IO on the message thread; see ParameterSnapshot.h)
+
+bool RetroVerb224AudioProcessor::saveUserPreset (const juce::String& name)
+{
+    return rv224::saveUserPreset (name, captureParameterSnapshot());
+}
+
+bool RetroVerb224AudioProcessor::loadUserPreset (const juce::String& name)
+{
+    rv224::ParameterSnapshot snapshot;
+    if (! rv224::loadUserPreset (name, snapshot))
+        return false;
+    applyParameterSnapshot (snapshot);
+    return true;
+}
+
 void RetroVerb224AudioProcessor::applyPresetIfChanged()
 {
     const int preset = (int) presetParameter->load();
-    if (lastPreset < 0) { lastPreset = preset; return; }
-    if (preset == lastPreset) return;
+    if (lastPreset < 0)
+    {
+        lastPreset = preset;
+        pendingPresetReapply.exchange (-1);
+        return;
+    }
+    // An explicit re-apply request for the current preset (the
+    // editor's menu re-selection) applies it even though the
+    // preset parameter value itself did not change. A request
+    // for any other index is stale (the parameter moved on) and
+    // is dropped; the normal change path below handles that
+    // case, so a preset is still applied exactly once per change.
+    const bool reapply = pendingPresetReapply.exchange (-1) == preset;
+    if (preset == lastPreset && ! reapply) return;
     lastPreset = preset;
     switch (preset)
     {
@@ -156,6 +270,88 @@ void RetroVerb224AudioProcessor::applyPresetIfChanged()
             setParameterValue (decayParameterID, 6.0f);
             setParameterValue (bassDecayParameterID, 1.4f);
             break;
+        // v1.2: presets 5-12 are mapped from the documented default
+        // parameter values of the original hardware's v4.4 programs
+        // (a published plug-in manual's default-parameter-values
+        // table for the original hardware). Mapping into this plugin's
+        // parameter space: Decay = the hardware Mid reverb time,
+        // Bass Decay = Bass / Mid ratio, Damping = Treble Decay
+        // frequency, Diffusion = hardware Diffusion (0-63 scale)
+        // rescaled to percent, Pre-Delay as documented. Chorus /
+        // Low Cut / High Cut / Mix / Output are not hardware values
+        // and stay untouched, like presets 1-4. See SPEC.md 11.
+        case 5: // Concert Hall B (hardware P1 Small Concert Hall B)
+            setParameterValue (programParameterID, (float) Verb224Reverb::SmallHall);
+            setParameterValue (decayParameterID, 2.0f);
+            setParameterValue (bassDecayParameterID, 1.50f);
+            setParameterValue (dampingParameterID, 4400.0f);
+            setParameterValue (diffusionParameterID, 33.0f);
+            setParameterValue (preDelayParameterID, 24.0f);
+            break;
+        case 6: // Concert Hall A (hardware P6 Small Concert Hall A:
+                // brighter overall, gentler Treble Decay than B)
+            setParameterValue (programParameterID, (float) Verb224Reverb::SmallHall);
+            setParameterValue (decayParameterID, 2.0f);
+            setParameterValue (bassDecayParameterID, 1.50f);
+            setParameterValue (dampingParameterID, 6600.0f);
+            setParameterValue (diffusionParameterID, 44.0f);
+            setParameterValue (preDelayParameterID, 24.0f);
+            break;
+        case 7: // Large Hall B (hardware P3 Large Concert Hall B)
+            setParameterValue (programParameterID, (float) Verb224Reverb::LargeHall);
+            setParameterValue (decayParameterID, 2.6f);
+            setParameterValue (bassDecayParameterID, 1.31f);
+            setParameterValue (dampingParameterID, 4000.0f);
+            setParameterValue (diffusionParameterID, 2.0f);
+            setParameterValue (preDelayParameterID, 24.0f);
+            break;
+        case 8: // Vocal Plate (hardware P2: low diffusion, bright,
+                // clear; the manual suggests some pre-delay, but the
+                // documented default is 0 ms)
+            setParameterValue (programParameterID, (float) Verb224Reverb::VocalPlate);
+            setParameterValue (decayParameterID, 2.2f);
+            setParameterValue (bassDecayParameterID, 1.0f);
+            setParameterValue (dampingParameterID, 10900.0f);
+            setParameterValue (diffusionParameterID, 6.0f);
+            setParameterValue (preDelayParameterID, 0.0f);
+            break;
+        case 9: // Percussion Plate (hardware P5 Percussion Plate A:
+                // same plate family as P2, much higher diffusion)
+            setParameterValue (programParameterID, (float) Verb224Reverb::VocalPlate);
+            setParameterValue (decayParameterID, 2.2f);
+            setParameterValue (bassDecayParameterID, 1.0f);
+            setParameterValue (dampingParameterID, 10900.0f);
+            setParameterValue (diffusionParameterID, 59.0f);
+            setParameterValue (preDelayParameterID, 0.0f);
+            break;
+        case 10: // Acoustic Chamber (hardware P4: 2-5 s suits it,
+                 // mono output on the hardware -> Width 0 here;
+                 // hardware Diffusion is fixed and undocumented,
+                 // 50 % is this plugin's own choice)
+            setParameterValue (programParameterID, (float) Verb224Reverb::Room);
+            setParameterValue (decayParameterID, 2.2f);
+            setParameterValue (bassDecayParameterID, 1.27f);
+            setParameterValue (dampingParameterID, 6600.0f);
+            setParameterValue (diffusionParameterID, 50.0f);
+            setParameterValue (preDelayParameterID, 25.0f);
+            setParameterValue (widthParameterID, 0.0f);
+            break;
+        case 11: // Room A (hardware P7)
+            setParameterValue (programParameterID, (float) Verb224Reverb::Room);
+            setParameterValue (decayParameterID, 1.8f);
+            setParameterValue (bassDecayParameterID, 1.0f);
+            setParameterValue (dampingParameterID, 4400.0f);
+            setParameterValue (diffusionParameterID, 38.0f);
+            setParameterValue (preDelayParameterID, 24.0f);
+            break;
+        case 12: // Constant Density Plate (hardware P8)
+            setParameterValue (programParameterID, (float) Verb224Reverb::VocalPlate);
+            setParameterValue (decayParameterID, 1.8f);
+            setParameterValue (bassDecayParameterID, 1.0f);
+            setParameterValue (dampingParameterID, 10900.0f);
+            setParameterValue (diffusionParameterID, 59.0f);
+            setParameterValue (preDelayParameterID, 5.0f);
+            break;
         default:
             break;
     }
@@ -190,19 +386,30 @@ void RetroVerb224AudioProcessor::prepareToPlay (double sampleRate, int samplesPe
         f->reset();
     }
 
-    smoothedPreDelayMs.reset (sampleRate, 0.03);
-    smoothedDecay.reset (sampleRate, 0.05);
-    smoothedDamping.reset (sampleRate, 0.05);
-    smoothedBassDecay.reset (sampleRate, 0.05);
-    smoothedDiffusion.reset (sampleRate, 0.05);
-    smoothedChorus.reset (sampleRate, 0.05);
-    smoothedLowCut.reset (sampleRate, 0.03);
-    smoothedHighCut.reset (sampleRate, 0.03);
+    // v1.1 fix: DSP parameter smoothing lengthened from 50 ms
+    // (30 ms for the cuts) to 120 ms - fast knob moves used to
+    // produce a brief smeared artefact.
+    smoothedDecay.reset (sampleRate, 0.12);
+    smoothedDamping.reset (sampleRate, 0.12);
+    smoothedBassDecay.reset (sampleRate, 0.12);
+    smoothedDiffusion.reset (sampleRate, 0.12);
+    smoothedChorus.reset (sampleRate, 0.12);
+    smoothedLowCut.reset (sampleRate, 0.12);
+    smoothedHighCut.reset (sampleRate, 0.12);
     smoothedWidth.reset (sampleRate, 0.02);
     smoothedMix.reset (sampleRate, 0.02);
     smoothedOutputGain.reset (sampleRate, 0.02);
     smoothedBypassGain.reset (sampleRate, 0.04);
-    smoothedPreDelayMs.setCurrentAndTargetValue (preDelayParameter->load());
+    // Pre-Delay: no time smoothing any more; the dual-tap crossfade
+    // state starts parked on the current value.
+    preDelayActiveMs = preDelayFadeFromMs = preDelayFadeToMs = preDelayParameter->load();
+    preDelayFading = false;
+    preDelayFadePos = 0;
+    preDelayLine.setDelay ((float) (preDelayActiveMs / 1000.0 * sampleRate));
+    // Program wet fade starts idle on the current program.
+    dspProgram = pendingProgram = (int) programParameter->load();
+    wetFadePhase = 0;
+    wetFadeGain = 1.0f;
     smoothedDecay.setCurrentAndTargetValue (decayParameter->load());
     smoothedDamping.setCurrentAndTargetValue (dampingParameter->load());
     smoothedBassDecay.setCurrentAndTargetValue (bassDecayParameter->load());
@@ -214,7 +421,7 @@ void RetroVerb224AudioProcessor::prepareToPlay (double sampleRate, int samplesPe
     smoothedMix.setCurrentAndTargetValue (mixParameter->load() / 100.0f);
     smoothedOutputGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (outputParameter->load()));
     smoothedBypassGain.setCurrentAndTargetValue (bypassParameter->load() > 0.5f ? 0.0f : 1.0f);
-    reverb.updateParameters ((int) programParameter->load(), decayParameter->load(),
+    reverb.updateParameters (dspProgram, decayParameter->load(),
                              dampingParameter->load(), bassDecayParameter->load(),
                              diffusionParameter->load(), chorusParameter->load());
     lastPreset = -1;
@@ -264,7 +471,7 @@ void RetroVerb224AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     smoothedChorus.skip (numSamples);
     smoothedLowCut.skip (numSamples);
     smoothedHighCut.skip (numSamples);
-    reverb.updateParameters ((int) programParameter->load(),
+    reverb.updateParameters (dspProgram,
                              smoothedDecay.getCurrentValue(),
                              smoothedDamping.getCurrentValue(),
                              smoothedBassDecay.getCurrentValue(),
@@ -277,7 +484,52 @@ void RetroVerb224AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     highCutFilterL.setCutoffFrequency (highCutHz);
     highCutFilterR.setCutoffFrequency (highCutHz);
 
-    smoothedPreDelayMs.setTargetValue (preDelayParameter->load());
+    // Program change -> wet fade (v1.1 fix): dip the wet signal,
+    // switch the tank tuning at the bottom, fade back in. If the
+    // user flips back to the loaded program mid-fade-out, just fade
+    // back in without switching.
+    {
+        const int targetProgram = (int) programParameter->load();
+        if (wetFadePhase == 0 && targetProgram != dspProgram)
+        {
+            pendingProgram = targetProgram;
+            wetFadePhase = 1;
+            wetFadePos = 0;
+            wetFadeLength = juce::jmax (1, (int) (0.05 * currentSampleRate));
+        }
+        else if (wetFadePhase == 1 && targetProgram == dspProgram)
+        {
+            wetFadePhase = 2;
+            wetFadePos = wetFadeLength - wetFadePos; // symmetric return
+        }
+        else if (wetFadePhase != 0)
+        {
+            pendingProgram = targetProgram;
+        }
+    }
+
+    // Pre-Delay target (v1.1 fix): start / retarget the dual-tap
+    // crossfade when the target moves by more than ~1.5 ms. The tap
+    // positions themselves never glide.
+    {
+        const float targetMs = preDelayParameter->load();
+        if (! preDelayFading && std::abs (targetMs - preDelayActiveMs) > 1.5f)
+        {
+            preDelayFadeFromMs = preDelayActiveMs;
+            preDelayFadeToMs = targetMs;
+            preDelayFadePos = 0;
+            preDelayFadeLength = juce::jmax (1, (int) (0.09 * currentSampleRate));
+            preDelayFading = true;
+        }
+        else if (preDelayFading && std::abs (targetMs - preDelayFadeToMs) > 0.01f)
+        {
+            const float alpha = (float) preDelayFadePos / (float) preDelayFadeLength;
+            preDelayFadeFromMs = preDelayFadeFromMs + (preDelayFadeToMs - preDelayFadeFromMs) * alpha;
+            preDelayFadeToMs = targetMs;
+            preDelayFadePos = 0;
+        }
+    }
+
     smoothedWidth.setTargetValue (widthParameter->load() / 100.0f);
     smoothedMix.setTargetValue (mixParameter->load() / 100.0f);
     smoothedOutputGain.setTargetValue (juce::Decibels::decibelsToGain (outputParameter->load()));
@@ -288,9 +540,12 @@ void RetroVerb224AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     float* outL = buffer.getWritePointer (0);
     float* outR = buffer.getWritePointer (1);
 
+    const float preDelayFromSamples = (float) (preDelayFadeFromMs / 1000.0 * currentSampleRate);
+    const float preDelayToSamples = (float) (preDelayFadeToMs / 1000.0 * currentSampleRate);
+    const float preDelayActiveSamples = (float) (preDelayActiveMs / 1000.0 * currentSampleRate);
+
     for (int n = 0; n < numSamples; ++n)
     {
-        const float preDelaySamples = (float) (smoothedPreDelayMs.getNextValue() / 1000.0 * currentSampleRate);
         const float width = smoothedWidth.getNextValue();
         const float mix = smoothedMix.getNextValue();
         const float outGain = smoothedOutputGain.getNextValue();
@@ -304,8 +559,52 @@ void RetroVerb224AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const float filteredR = lowCutFilterR.processSample (0, dryR);
         const float tankIn = (filteredL + filteredR) * 0.5f;
         preDelayLine.pushSample (0, tankIn);
-        preDelayLine.setDelay (preDelaySamples);
-        const float delayed = preDelayLine.popSample (0);
+        float delayed = 0.0f;
+        if (preDelayFading)
+        {
+            const float alpha = (float) preDelayFadePos / (float) preDelayFadeLength;
+            const float oldTap = preDelayLine.popSample (0, preDelayFromSamples, false);
+            const float newTap = preDelayLine.popSample (0, preDelayToSamples, true);
+            delayed = oldTap * (1.0f - alpha) + newTap * alpha;
+            if (++preDelayFadePos >= preDelayFadeLength)
+            {
+                preDelayFading = false;
+                preDelayActiveMs = preDelayFadeToMs;
+            }
+        }
+        else
+        {
+            delayed = preDelayLine.popSample (0, preDelayActiveSamples, true);
+        }
+
+        // Wet fade for program changes: advance the dip / return and
+        // switch the tank tuning at the bottom of the dip.
+        if (wetFadePhase == 1)
+        {
+            wetFadeGain = 1.0f - (float) (++wetFadePos) / (float) wetFadeLength;
+            if (wetFadePos >= wetFadeLength)
+            {
+                wetFadeGain = 0.0f;
+                dspProgram = pendingProgram;
+                reverb.updateParameters (dspProgram,
+                                         smoothedDecay.getCurrentValue(),
+                                         smoothedDamping.getCurrentValue(),
+                                         smoothedBassDecay.getCurrentValue(),
+                                         smoothedDiffusion.getCurrentValue(),
+                                         smoothedChorus.getCurrentValue());
+                wetFadePhase = 2;
+                wetFadePos = 0;
+            }
+        }
+        else if (wetFadePhase == 2)
+        {
+            wetFadeGain = (float) (++wetFadePos) / (float) wetFadeLength;
+            if (wetFadePos >= wetFadeLength)
+            {
+                wetFadeGain = 1.0f;
+                wetFadePhase = 0;
+            }
+        }
 
         float wetL = 0.0f, wetR = 0.0f;
         reverb.process (delayed, wetL, wetR);
@@ -316,6 +615,8 @@ void RetroVerb224AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const float side = (wetL - wetR) * 0.5f * width;
         wetL = mid + side;
         wetR = mid - side;
+        wetL *= wetFadeGain;
+        wetR *= wetFadeGain;
 
         const float processedL = (dryL * (1.0f - mix) + wetL * mix) * outGain;
         const float processedR = (dryR * (1.0f - mix) + wetR * mix) * outGain;
@@ -332,6 +633,15 @@ void RetroVerb224AudioProcessor::getStateInformation (juce::MemoryBlock& destDat
 {
     if (auto state = apvts.copyState(); state.isValid())
     {
+        // A/B slots ride along as a child tree of the APVTS state so
+        // they survive DAW save / reopen. v1.0.0 hosts / states simply
+        // never wrote this child (see setStateInformation).
+        juce::ValueTree abState ("ABState");
+        abState.setProperty ("activeSlot", activeABSlot, nullptr);
+        abState.setProperty ("slotA", rv224::snapshotToJSONString (abSlotA), nullptr);
+        abState.setProperty ("slotB", rv224::snapshotToJSONString (abSlotB), nullptr);
+        state.addChild (abState, -1, nullptr);
+
         std::unique_ptr<juce::XmlElement> xml (state.createXml());
         copyXmlToBinary (*xml, destData);
     }
@@ -341,7 +651,20 @@ void RetroVerb224AudioProcessor::setStateInformation (const void* data, int size
     std::unique_ptr<juce::XmlElement> xml (getXmlFromBinary (data, sizeInBytes));
     if (xml != nullptr && xml->hasTagName (apvts.state.getType()))
     {
-        apvts.replaceState (juce::ValueTree::fromXml (*xml));
+        auto tree = juce::ValueTree::fromXml (*xml);
+        // Read the A/B child (if any) before handing the tree to the
+        // APVTS. Missing child = v1.0.0 state: slots stay empty.
+        auto abChild = tree.getChildWithName ("ABState");
+        abSlotA = {};
+        abSlotB = {};
+        activeABSlot = 0;
+        if (abChild.isValid())
+        {
+            abSlotA = rv224::snapshotFromJSONString (abChild.getProperty ("slotA", "").toString());
+            abSlotB = rv224::snapshotFromJSONString (abChild.getProperty ("slotB", "").toString());
+            activeABSlot = juce::jlimit (0, 1, (int) abChild.getProperty ("activeSlot", 0));
+        }
+        apvts.replaceState (tree);
         lastPreset = -1;
     }
 }

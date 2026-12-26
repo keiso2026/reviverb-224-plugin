@@ -3,10 +3,11 @@
 #include <cmath>
 #include <vector>
 
-// Verb224Reverb - digital reverb in the style of the classic 1978
-// Lexicon 224 (sonic model only; no affiliation). Original implementation.
+// Verb224Reverb - digital reverb in the style of a classic
+// late-1970s hardware digital reverb (sonic model only; no
+// affiliation). Original implementation.
 //
-// Structure (simplified Lexicon-type tank, NOT the Dattorro plate):
+// Structure (simplified modulated tank, NOT the Dattorro plate):
 //   input -> one-pole bandwidth limit (~15 kHz, the early-digital
 //            character) -> tapped early-reflection line
 //          + 4 series diffusion allpasses
