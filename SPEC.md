@@ -136,7 +136,7 @@ default, for send use).
 ## 8. Confirmed decisions (2026-12-02)
 1. Name is ReviVerb 224, code RV24. History: the user chose the
    name "Retro Verb 224" on 2026-12-02, with "Retro Verb" as the
-   series name for the 480 / QRS / RMX16-type plugins (codes RV48 /
+   series name for the 480 / QR / RM-type plugins (codes RV48 /
    RVQR / RVRM); on 2026-12-03 the series name changed from
    "Retro Verb" to "ReviVerb" (existing products use similar
    names), giving "ReviVerb 224".
@@ -341,3 +341,26 @@ unchanged.
   repository renamed to match the product name at this build.
   Plugin code RV24, bundle ID, parameter IDs and state format
   are unchanged.
+
+## 13. v1.3.0 UI redesign (implemented in source 2026-12-26)
+- Same design language as ReviVerb 480 v1.3.0 (dark charcoal
+  panel, corner screws, LCD-style Program/Preset display frames,
+  knobs with value arcs, uppercase letter-spaced labels, red LED
+  ON, version label bottom-right), with a BLUE accent (mockup B
+  approved by the user 2026-12-26) instead of 480's green. Window
+  720 x 420 (was 680 x 380). Same font specification as 480.
+- Knob layout: top row 5 = Decay / Diffusion / Chorus / Width /
+  Pre-Delay (Pre-Delay at the top-right end); bottom row 6 =
+  Bass Decay / Damping (bottom-left) / Low Cut / High Cut
+  (centre, placed to unify with a future 480 addition) / Mix /
+  Output (bottom-right). Top-row values in LCD boxes, bottom-row
+  values as blue text (480's convention).
+- Program and Preset are LCD display-frame buttons with the
+  editor's own PopupMenu (preset re-selection fix and user
+  preset Save/Delete behaviour unchanged from v1.2.0; the Program
+  selector moved from a ComboBox to the same button + menu
+  pattern). A / ">" / B and ON as in 480; copy button ">" 28 px.
+- Editor-only change: DSP, parameter IDs/ranges/defaults, state
+  format, user preset format/folder, plugin code RV24 and bundle
+  ID are unchanged, so existing DAW projects and user presets
+  load identically.

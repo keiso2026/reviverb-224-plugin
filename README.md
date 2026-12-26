@@ -161,7 +161,7 @@ done
 │   ├── Verb224Reverb.h         リバーブ本体（DSP：モジュレーション付きタンク）
 │   ├── ParameterSnapshot.h     ユーザープリセット／A/B用のスナップショットとファイル保存
 │   ├── PluginProcessor.h/.cpp  パラメーター／プリセット／入出力処理
-│   └── PluginEditor.h/.cpp     画面（ロータリー11個＋Programコンボ＋Presetメニューボタン＋A/Bボタン＋ON/OFF＋バージョン表示）
+│   └── PluginEditor.h/.cpp     画面（ロータリー11個＋LCD風Program/Preset表示＋A/Bボタン＋ON/OFF＋バージョン表示）
 ├── Test/
 │   └── TestMain.cpp            DSPサニティテスト（任意ビルド、製品には含まれません）
 └── .github/workflows/
@@ -169,6 +169,12 @@ done
 ```
 
 ## 修正履歴
+
+### v1.3.0（2026-12-26、ソース実装・未ビルド）
+
+- 画面デザインを刷新しました。ReviVerb 480 と同じ雰囲気（暗いパネル＋LCD風のProgram/Preset表示＋値アーク付きノブ＋大文字表記）で、アクセント色は480の緑と違う青です。ウィンドウは 720×420 になりました
+- ノブ配置を変更：上段5個（Decay / Diffusion / Chorus / Width / Pre-Delay）、下段6個（Bass Decay / Damping / Low Cut / High Cut / Mix / Output）
+- Program の選択も Preset と同じ LCD 表示枠＋メニュー方式になりました。音・パラメーター・保存形式は変更していないので、既存のDAWプロジェクトやユーザープリセットはそのまま読み込めます
 
 ### v1.2.0（2026-12-26）
 

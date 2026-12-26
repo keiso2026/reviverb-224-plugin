@@ -473,3 +473,73 @@
   signed-in browser route together with this build; the result
   (run number/URL, artifact, vtool minos) is appended here after
   the build. DAW check of v1.2.0 pending.
+
+## 2026-12-26 - v1.2.0 Mac build succeeded
+
+- Folded in before upload: preset re-selection fix (button +
+  own PopupMenu + requestPresetReapply, editor sequence tests
+  added), A/B copy button confirmed ">" 28 px, trademark cleanup
+  of public text (grep 0 hits on the upload set), artifact rename
+  to ReviVerb224-macOS, README Automator explanation.
+- Local Linux build OK, all 69 tests passed (61 existing,
+  thresholds unchanged + 8 editor sequence), ui-capture.png
+  checked, no overflow/overlap/clipping.
+- Repository renamed retro-verb-224-plugin ->
+  reviverb-224-plugin; 14 files uploaded via signed-in browser
+  (4 commits; LICENSE/.gitignore unchanged). New file
+  Source/ParameterSnapshot.h confirmed present in the repo.
+- Actions Run #5 attempt 1 failed to acquire a runner
+  (hosted runner / internal server error); rerun with no code
+  change, attempt 2 succeeded, total 17m50s (job 14m23s):
+  https://github.com/keiso2026/reviverb-224-plugin/actions/runs/51892201299
+- Artifact ReviVerb224-macOS (12.6 MB) downloaded and verified:
+  contains ReviVerb 224.vst3 and ReviVerb 224.component,
+  version 1.2.0.
+- vtool minos actually printed: VST3 / AU / Standalone all
+  Intel 10.13 / Apple Silicon 11.0.
+- DAW check of v1.2.0: not yet.
+- DAW check of v1.2.0: confirmed by user 2026-12-26.
+- 2026-12-26: user requested a UI redesign in the style of
+  ReviVerb 480 v1.3.0 (dark panel, LCD-style Program/Preset
+  displays, knob value arcs), with a different accent colour
+  than 480's green, knob layout top row 5 (Pre-Delay at top
+  right) / bottom row 6 (Bass Decay + Damping bottom left,
+  Mix + Output bottom right), Low Cut / High Cut placed with a
+  future 480 addition in mind for a unified layout, same font
+  as 480, uppercase labels only.
+
+## 2026-12-26 - v1.3.0 UI redesign (source only, not built)
+
+- User approved mockup B (blue accent) on 2026-12-26. Editor
+  rewritten in the ReviVerb 480 v1.3.0 design language: dark
+  panel + corner screws, LCD-style Program/Preset display-frame
+  buttons with own PopupMenus, red LED ON, A / ">" (28 px) / B,
+  knobs with blue value arcs (accent 0xff3ec7ff sampled from the
+  mockup), uppercase letter-spaced labels, same font spec as
+  480, window 720x420 (was 680x380), title "REVIVERB 224".
+- Knob layout: top row 5 = Decay / Diffusion / Chorus / Width /
+  Pre-Delay (top-right end); bottom row 6 = Bass Decay / Damping
+  (bottom-left) / Low Cut / High Cut (centre, to unify with a
+  future 480 addition) / Mix / Output (bottom-right). Top-row
+  values in LCD boxes, bottom-row values as blue text.
+- Program selector moved from ComboBox to the same LCD button +
+  own PopupMenu pattern as Preset (preset re-selection fix and
+  user preset Save/Delete behaviour unchanged). Factory preset /
+  program menu names now read from the choice parameters.
+- Editor-only change: DSP, parameter IDs/ranges/defaults, state
+  format, user preset format/folder, code RV24, bundle ID
+  unchanged. Version 1.2.0 -> 1.3.0.
+- Local Linux build OK (serial -j1, x11-headers include
+  workaround). Tests ALL 73 PASSED (69 existing, thresholds
+  unchanged + 4 new program-menu editor sequence checks: menu
+  opens with 4 programs, selecting applies, menu reopens,
+  dismiss changes nothing). ui-capture.png re-rendered and
+  checked against mockup B: no overflow/overlap/clipping
+  (BASS DECAY / PRE-DELAY labels fit). One deliberate deviation
+  from the mockup: Program/Preset LCD widths follow 480
+  (264/208) so long preset names fit.
+- Public-text trademark grep on the upload set: 0 hits (one
+  pre-existing original-product type name in SPEC section 8
+  genericised).
+- GitHub upload / Mac build: NOT done - awaiting user
+  instruction.
