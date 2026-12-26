@@ -599,10 +599,10 @@ int main()
 
         // Sequence 4: edit -> switch A/B away and back (through
         // the actual A/B buttons) -> the edit survives on its side.
-        juce::TextButton* buttonA = nullptr;
-        juce::TextButton* buttonB = nullptr;
+        juce::Button* buttonA = nullptr;
+        juce::Button* buttonB = nullptr;
         for (auto* child : editor->getChildren())
-            if (auto* b = dynamic_cast<juce::TextButton*> (child))
+            if (auto* b = dynamic_cast<juce::Button*> (child))
             {
                 if (b->getButtonText() == "A") buttonA = b;
                 if (b->getButtonText() == "B") buttonB = b;
@@ -610,7 +610,7 @@ int main()
         check (buttonA != nullptr && buttonB != nullptr,
                "editor sequence: A/B buttons found in the editor");
         // triggerClick() posts a command message; dispatch it.
-        auto clickButton = [] (juce::TextButton* b)
+        auto clickButton = [] (juce::Button* b)
         {
             b->triggerClick();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
@@ -627,6 +627,36 @@ int main()
                      backOnA, rawDecayEd());
         check (std::abs (backOnA - 1.7f) < 0.02f && std::abs (rawDecayEd() - 2.9f) < 0.02f,
                "editor sequence: A/B edits survive switching away and back");
+
+        // Sequence 5 (v1.3.0 LCD program menu, same button + own
+        // PopupMenu pattern): open -> select Room (id 4) -> open
+        // again -> dismiss (0) -> program unchanged.
+        std::function<void (int)> programCallback;
+        int programItems = 0;
+        editor->setProgramMenuPresenter (
+            [&programCallback, &programItems] (juce::PopupMenu menu, std::function<void (int)> cb)
+            {
+                programItems = menu.getNumItems();
+                programCallback = std::move (cb);
+            });
+        auto rawProgram = [&proc] {
+            return (int) proc.getValueTreeState()
+                .getRawParameterValue (RetroVerb224AudioProcessor::programParameterID)->load();
+        };
+        editor->openProgramMenu();
+        check (editor->getProgramMenuOpenCount() == 1 && programCallback != nullptr && programItems == 4,
+               "editor sequence: program menu opens (1st time, 4 programs)");
+        programCallback (4); // Room
+        runBlock();
+        check (rawProgram() == 3,
+               "editor sequence: selecting a program applies it");
+        editor->openProgramMenu();
+        check (editor->getProgramMenuOpenCount() == 2,
+               "editor sequence: program menu opens again after selecting");
+        programCallback (0); // dismissed
+        runBlock();
+        check (rawProgram() == 3,
+               "editor sequence: closing the program menu without selecting changes nothing");
 
         editor.reset();
         proc.releaseResources();
