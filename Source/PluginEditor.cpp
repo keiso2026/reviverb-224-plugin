@@ -1,202 +1,426 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-// Layout (window 680x380, padding 16 -> inner 648x348, y 16..364):
-//   title            y 16..46   (30)
-//   gap 6
-//   selector row     y 52..80   (28): Program label 64 + 6 + combo
-//                        170, gap 12, Preset label 56 + 6 + preset
-//                        menu button 152, gap 8, A button 26 + 4 +
-//                        copy button 28 (">" ASCII) + 4 + B button
-//                        26, gap 8, ON toggle 76 on the right
-//                        = 646 <= 648 (slack 2; the v1.2 copy button
-//                        narrowed the preset field 168 -> 152)
-//   gap 10
-//   row A            y 90..240  (150): Decay column 200 wide on the left
-//                        (its text box is the LED-style numeric seconds
-//                        display), gap 12, then Mix / Output / Width,
-//                        3 x 145 wide (each: label 20 + slider 130)
-//   gap 6
-//   row B            y 246..344 (98): Pre-Delay / Bass Decay / Damping /
-//                        Diffusion / Chorus / Low Cut / High Cut,
-//                        7 x 92 = 644 <= 648 (each: label 18 + slider 80;
-//                        text boxes 72 wide fit the 92-wide columns)
-//   version label    y 364..378, right-aligned, in the bottom strip below
-//                        the content area (ends 344), so it can never
-//                        overlap a knob.
+// Layout (window 720x420, approved mockup B 2026-12-26; same
+// geometry language as ReviVerb 480 v1.3.0, blue accent instead of
+// green; all coordinates absolute):
+//   title            y 12..44, centred, letter-spaced uppercase
+//   selector row     y 58..92 (34): Program LCD 36..300 (264),
+//                    gap 12, Preset LCD 312..520 (208), gap 12,
+//                    A 532..576 (44) + 6 + copy ">" 582..610 (28)
+//                    + 6 + B 616..660 (44), ON LED centred x 676
+//                    (power button bounds 648..704, y 52..112)
+//   top row (5)      labels y 114..134, knob centres y 188
+//                    (slider bounds 104x104, body r 36 + ticks to
+//                    r 48 -> y 140..236, clear of the labels),
+//                    value LCD boxes y 248..270 (92 wide);
+//                    centres x 84 / 222 / 360 / 498 / 636
+//                    (step 138, columns 138 wide: "DIFFUSION" /
+//                    "PRE-DELAY" at 12 px letter-spaced are
+//                    ~85 px, value boxes 92 <= 138)
+//   bottom row (6)   labels y 284..302, knob centres y 340
+//                    (slider bounds 84x84, ticks to r 41 ->
+//                    y 299..381), value text y 382..400;
+//                    centres x 70 / 188 / 306 / 424 / 542 / 660
+//                    (step 118, name labels 118 wide: the longest,
+//                    "BASS DECAY" at 11 px letter-spaced, is
+//                    ~95 px, so no clipping; rightmost label
+//                    601..719, text itself centred well inside)
+//   version label    bottom-right y 402..416, right edge x 694
+//                    (clear of the corner screw at x 706 and of
+//                    the Output value text ending y 400)
+
+namespace
+{
+const juce::Colour panelTop    { 0xff26282c };
+const juce::Colour panelBottom { 0xff18191c };
+const juce::Colour panelBorder { 0xff464a50 };
+const juce::Colour labelColour { 0xffc4c8ce };
+const juce::Colour lcdBg       { 0xff04141f };
+const juce::Colour lcdBlue    { 0xff3ec7ff };
+const juce::Colour lcdBlueDim { 0xff2f86ad };
+const juce::Colour ledRed      { 0xffff4637 };
+const juce::Colour buttonFill  { 0xff282a2e };
+const juce::Colour buttonFillOn { 0xff3a3e44 };
+const juce::Colour buttonEdge  { 0xff60646a };
+
+juce::Font trackedFont (float size, int style, float kerning)
+{
+    juce::Font font (juce::FontOptions (size, style));
+    font.setExtraKerningFactor (kerning);
+    return font;
+}
+
+juce::Font monoFont (float size)
+{
+    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
+                                          size, juce::Font::bold));
+}
+} // namespace
+
+//==============================================================================
+// LCD-style menu trigger (Program / Preset)
+void LcdMenuButton::setDisplayedText (const juce::String& newText)
+{
+    if (displayedText != newText)
+    {
+        displayedText = newText;
+        repaint();
+    }
+}
+
+void LcdMenuButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    auto bounds = getLocalBounds().toFloat();
+    g.setColour (lcdBg);
+    g.fillRoundedRectangle (bounds, 4.0f);
+    g.setColour (juce::Colour (0xff05070a));
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 4.0f, 1.5f);
+    g.setColour (juce::Colours::white.withAlpha (highlighted || down ? 0.16f : 0.07f));
+    g.drawRoundedRectangle (bounds.reduced (1.5f), 3.0f, 1.0f);
+
+    // Small caption on the left, value in large mono type after it.
+    g.setColour (lcdBlueDim);
+    g.setFont (trackedFont (10.0f, juce::Font::plain, 0.18f));
+    g.drawText (caption, getLocalBounds().withX (14).withWidth (72),
+                juce::Justification::centredLeft, false);
+
+    auto valueArea = getLocalBounds().withX (86).withRight (getWidth() - 10);
+    float size = 16.0f;
+    while (size > 9.0f
+           && juce::GlyphArrangement::getStringWidth (monoFont (size), displayedText)
+                  > (float) valueArea.getWidth())
+        size -= 0.5f;
+    g.setColour (highlighted || down ? lcdBlue.brighter (0.25f) : lcdBlue);
+    g.setFont (monoFont (size));
+    g.drawFittedText (displayedText, valueArea, juce::Justification::centredLeft, 1, 0.7f);
+}
+
+//==============================================================================
+// A / B / copy panel buttons
+void PanelButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    auto bounds = getLocalBounds().toFloat();
+    const bool on = getToggleState();
+    g.setColour (on ? buttonFillOn : (highlighted || down ? buttonFill.brighter (0.12f) : buttonFill));
+    g.fillRoundedRectangle (bounds, 3.0f);
+    g.setColour (buttonEdge);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 3.0f, 1.0f);
+
+    auto textArea = getLocalBounds();
+    if (led && on)
+    {
+        const float cx = 11.0f, cy = bounds.getCentreY();
+        g.setColour (ledRed.withAlpha (0.25f));
+        g.fillEllipse (cx - 6.0f, cy - 6.0f, 12.0f, 12.0f);
+        g.setColour (ledRed);
+        g.fillEllipse (cx - 3.0f, cy - 3.0f, 6.0f, 6.0f);
+        textArea = textArea.withX (12);
+    }
+    g.setColour (on ? juce::Colours::white : labelColour);
+    g.setFont (juce::FontOptions (13.5f, juce::Font::plain));
+    g.drawText (getButtonText(), textArea, juce::Justification::centred, false);
+}
+
+//==============================================================================
+// ON/OFF LED button
+void PowerButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    const bool on = getToggleState();
+    const float cx = (float) getWidth() * 0.5f, cy = 20.0f;
+    if (on)
+    {
+        g.setColour (ledRed.withAlpha (0.22f));
+        g.fillEllipse (cx - 11.0f, cy - 11.0f, 22.0f, 22.0f);
+        g.setColour (ledRed);
+    }
+    else
+    {
+        g.setColour (highlighted || down ? juce::Colour (0xff5a2a26) : juce::Colour (0xff3a2320));
+    }
+    g.fillEllipse (cx - 5.5f, cy - 5.5f, 11.0f, 11.0f);
+    g.setColour (juce::Colour (0xff0c0d0e));
+    g.drawEllipse (cx - 5.5f, cy - 5.5f, 11.0f, 11.0f, 1.0f);
+
+    g.setColour (on ? labelColour : labelColour.withAlpha (0.45f));
+    g.setFont (trackedFont (10.5f, juce::Font::plain, 0.15f));
+    g.drawText ("ON", getLocalBounds().withY (34).withHeight (16),
+                juce::Justification::centred, false);
+}
+
+//==============================================================================
+// Knob rendering: dark body, tick marks, blue value arc, white
+// pointer line (mockup B).
+struct RetroVerb224AudioProcessorEditor::KnobLookAndFeel final : public juce::LookAndFeel_V4
+{
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                           float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
+                           juce::Slider&) override
+    {
+        const auto centre = juce::Point<float> ((float) x + (float) width * 0.5f,
+                                                (float) y + (float) height * 0.5f);
+        const float outerR = (float) juce::jmin (width, height) * 0.5f;
+        const float bodyR = outerR * 0.69f;
+        const float arcR = bodyR + 4.0f;
+        const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+        auto pointAt = [&centre] (float radius, float a)
+        {
+            return juce::Point<float> (centre.x + radius * std::cos (a - juce::MathConstants<float>::halfPi),
+                                       centre.y + radius * std::sin (a - juce::MathConstants<float>::halfPi));
+        };
+
+        // Tick marks
+        g.setColour (juce::Colour (0xff787d84));
+        for (int i = 0; i <= 10; ++i)
+        {
+            const float a = rotaryStartAngle
+                          + (rotaryEndAngle - rotaryStartAngle) * (float) i / 10.0f;
+            g.drawLine (juce::Line<float> (pointAt (bodyR + 7.0f, a), pointAt (bodyR + 12.0f, a)), 1.0f);
+        }
+
+        // Arc track + value arc
+        const float arcWidth = juce::jmax (2.0f, outerR * 0.055f);
+        juce::Path track;
+        track.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f,
+                             rotaryStartAngle, rotaryEndAngle, true);
+        g.setColour (juce::Colour (0xff3a3d42));
+        g.strokePath (track, juce::PathStrokeType (arcWidth, juce::PathStrokeType::curved,
+                                                   juce::PathStrokeType::rounded));
+        if (sliderPos > 0.005f)
+        {
+            juce::Path value;
+            value.addCentredArc (centre.x, centre.y, arcR, arcR, 0.0f,
+                                 rotaryStartAngle, angle, true);
+            g.setColour (lcdBlue);
+            g.strokePath (value, juce::PathStrokeType (arcWidth, juce::PathStrokeType::curved,
+                                                       juce::PathStrokeType::rounded));
+        }
+
+        // Body
+        g.setColour (juce::Colour (0xff34373c));
+        g.fillEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f);
+        g.setColour (juce::Colour (0xff5a5f66));
+        g.drawEllipse (centre.x - bodyR, centre.y - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.0f);
+        const float innerR = bodyR * 0.78f;
+        g.setColour (juce::Colour (0xff3e4147));
+        g.fillEllipse (centre.x - innerR, centre.y - innerR, innerR * 2.0f, innerR * 2.0f);
+        g.setColour (juce::Colour (0xff282a2e));
+        g.drawEllipse (centre.x - innerR, centre.y - innerR, innerR * 2.0f, innerR * 2.0f, 1.0f);
+
+        // Knurl dots around the rim
+        g.setColour (juce::Colour (0xff1e1f22));
+        for (int i = 0; i < 24; ++i)
+        {
+            const float a = juce::MathConstants<float>::twoPi * (float) i / 24.0f;
+            const auto p = pointAt (bodyR * 0.9f, a);
+            g.fillEllipse (p.x - 1.2f, p.y - 1.2f, 2.4f, 2.4f);
+        }
+
+        // Pointer line
+        g.setColour (juce::Colour (0xfff0f2f5));
+        g.drawLine (juce::Line<float> (pointAt (bodyR * 0.35f, angle),
+                                       pointAt (bodyR * 0.72f, angle)),
+                    juce::jmax (2.5f, outerR * 0.055f));
+    }
+};
+
+//==============================================================================
 RetroVerb224AudioProcessorEditor::RetroVerb224AudioProcessorEditor (RetroVerb224AudioProcessor& p)
-    : AudioProcessorEditor (&p), audioProcessor (p)
+    : AudioProcessorEditor (&p),
+      knobLookAndFeel (std::make_unique<KnobLookAndFeel>()),
+      audioProcessor (p)
 {
     auto& apvts = audioProcessor.getValueTreeState();
 
-    titleLabel.setText ("ReviVerb 224", juce::dontSendNotification);
-    titleLabel.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    titleLabel.setColour (juce::Label::textColourId, juce::Colours::whitesmoke);
+    // Menu item names come from the choice parameters themselves,
+    // so the menus can never drift from the processor's lists.
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            apvts.getParameter (RetroVerb224AudioProcessor::presetParameterID)))
+        factoryPresetNames = choice->choices;
+    if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (
+            apvts.getParameter (RetroVerb224AudioProcessor::programParameterID)))
+        programNames = choice->choices;
+
+    titleLabel.setText ("REVIVERB 224", juce::dontSendNotification);
+    titleLabel.setFont (trackedFont (19.0f, juce::Font::bold, 0.16f));
+    titleLabel.setColour (juce::Label::textColourId, juce::Colour (0xffe8ebee));
     titleLabel.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (titleLabel);
 
-    programLabel.setText ("Program", juce::dontSendNotification);
-    programLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    programLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (programLabel);
-    for (const auto& name : { "Small Hall", "Large Hall", "Vocal Plate", "Room" })
-        programBox.addItem (name, programBox.getNumItems() + 1);
+    // LCD menu triggers: plain buttons, own PopupMenus (see header).
+    programBox.setTitle ("Program");
+    programBox.onClick = [this] { openProgramMenu(); };
     addAndMakeVisible (programBox);
-    programAttachment = std::make_unique<ComboBoxAttachment> (apvts, RetroVerb224AudioProcessor::programParameterID, programBox);
-
-    presetLabel.setText ("Preset", juce::dontSendNotification);
-    presetLabel.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    presetLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (presetLabel);
+    presetBox.setTitle ("Preset");
+    presetBox.onClick = [this] { openPresetMenu(); };
     addAndMakeVisible (presetBox);
     rebuildPresetMenu();
-    // Plain button trigger (see PresetMenuButton in the header):
-    // onClick -> openPresetMenu(), no latched popup state anywhere,
-    // so the menu opens on every click and re-selecting the shown
-    // preset re-applies it. Factory presets, "User: <name>" user
-    // presets and the Save/Delete actions all live in that one
-    // menu (shared-template form).
-    presetBox.onClick = [this] { openPresetMenu(); };
+    refreshProgramDisplay();
 
-    // A/B comparison buttons: the active slot is lit. Switching
-    // auto-keeps the edits of the slot being left (processor side).
-    for (auto* button : { &abButtonA, &abButtonB })
-    {
-        button->setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3a3a40));
-        button->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff4da3ff));
-        button->setColour (juce::TextButton::textColourOffId, juce::Colours::lightgrey);
-        button->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-        addAndMakeVisible (*button);
-    }
+    // A/B comparison buttons: the active slot carries the red LED.
+    // Switching auto-keeps the edits of the slot being left
+    // (processor side).
     abButtonA.onClick = [this] { audioProcessor.setActiveABSlot (0); updateABButtons(); };
     abButtonB.onClick = [this] { audioProcessor.setActiveABSlot (1); updateABButtons(); };
+    addAndMakeVisible (abButtonA);
+    addAndMakeVisible (abButtonB);
 
-    // Copy A -> B sits between the slot buttons. It only copies the
-    // stored snapshot; it does not switch slots or change the sound.
-    abCopyButton.setButtonText (">");
+    // Copy A -> B sits between the slot buttons (" > " ASCII at
+    // 28 px: the arrow glyph rendered as "..." in the DAW). It only
+    // copies the stored snapshot; it does not switch slots or
+    // change the sound.
     abCopyButton.setTitle ("Copy A to B");
     abCopyButton.setTooltip ("Copy A to B");
-    abCopyButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3a3a40));
-    abCopyButton.setColour (juce::TextButton::textColourOffId, juce::Colours::lightgrey);
     abCopyButton.onClick = [this] { audioProcessor.copyABSlotAToB(); updateABButtons(); };
     addAndMakeVisible (abCopyButton);
     updateABButtons();
 
-    powerToggle.setColour (juce::ToggleButton::textColourId, juce::Colours::whitesmoke);
-    powerToggle.setColour (juce::ToggleButton::tickColourId, juce::Colour (0xff4da3ff));
-    const bool effectOn = apvts.getRawParameterValue (RetroVerb224AudioProcessor::bypassParameterID)->load() < 0.5f;
-    powerToggle.setToggleState (effectOn, juce::dontSendNotification);
-    powerToggle.onClick = [this]
+    powerButton.setTitle ("ON/OFF");
+    powerButton.setToggleState (
+        apvts.getRawParameterValue (RetroVerb224AudioProcessor::bypassParameterID)->load() < 0.5f,
+        juce::dontSendNotification);
+    powerButton.onClick = [this]
     {
-        const bool on = powerToggle.getToggleState();
-        if (auto* param = audioProcessor.getValueTreeState().getParameter (RetroVerb224AudioProcessor::bypassParameterID))
+        // Toggle from the parameter's current state (the button's
+        // own toggle state is display-only, synced by the timer).
+        const bool currentlyOn = audioProcessor.getValueTreeState()
+            .getRawParameterValue (RetroVerb224AudioProcessor::bypassParameterID)->load() < 0.5f;
+        if (auto* param = audioProcessor.getValueTreeState()
+                .getParameter (RetroVerb224AudioProcessor::bypassParameterID))
         {
             param->beginChangeGesture();
-            param->setValueNotifyingHost (param->convertTo0to1 (on ? 0.0f : 1.0f));
+            param->setValueNotifyingHost (param->convertTo0to1 (currentlyOn ? 1.0f : 0.0f));
             param->endChangeGesture();
         }
+        powerButton.setToggleState (! currentlyOn, juce::dontSendNotification);
     };
-    addAndMakeVisible (powerToggle);
+    addAndMakeVisible (powerButton);
 
-    setupRotarySlider (decaySlider.slider, decaySlider.label, "Decay", 90, 20);
-    decaySlider.slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff0a140a));
-    decaySlider.slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xff7dff8a));
-    decaySlider.slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff2a3a2a));
-    setupRotarySlider (mixSlider.slider, mixSlider.label, "Mix", 84, 20);
-    setupRotarySlider (outputSlider.slider, outputSlider.label, "Output", 84, 20);
-    setupRotarySlider (widthSlider.slider, widthSlider.label, "Width", 84, 20);
-    setupRotarySlider (preDelaySlider.slider, preDelaySlider.label, "Pre-Delay", 72, 16);
-    setupRotarySlider (bassDecaySlider.slider, bassDecaySlider.label, "Bass Decay", 72, 16);
-    setupRotarySlider (dampingSlider.slider, dampingSlider.label, "Damping", 72, 16);
-    setupRotarySlider (diffusionSlider.slider, diffusionSlider.label, "Diffusion", 72, 16);
-    setupRotarySlider (chorusSlider.slider, chorusSlider.label, "Chorus", 72, 16);
-    setupRotarySlider (lowCutSlider.slider, lowCutSlider.label, "Low Cut", 72, 16);
-    setupRotarySlider (highCutSlider.slider, highCutSlider.label, "High Cut", 72, 16);
+    struct KnobSetup { const char* name; const char* parameterID; };
+    // Top row 5 (Pre-Delay at the right end), bottom row 6 (Bass
+    // Decay / Damping bottom-left, Low/High Cut centre - placed to
+    // unify with a future 480 addition - Mix / Output bottom-right).
+    const KnobSetup setups[11] = {
+        { "DECAY",     RetroVerb224AudioProcessor::decayParameterID },
+        { "DIFFUSION", RetroVerb224AudioProcessor::diffusionParameterID },
+        { "CHORUS",    RetroVerb224AudioProcessor::chorusParameterID },
+        { "WIDTH",     RetroVerb224AudioProcessor::widthParameterID },
+        { "PRE-DELAY", RetroVerb224AudioProcessor::preDelayParameterID },
+        { "BASS DECAY", RetroVerb224AudioProcessor::bassDecayParameterID },
+        { "DAMPING",   RetroVerb224AudioProcessor::dampingParameterID },
+        { "LOW CUT",   RetroVerb224AudioProcessor::lowCutParameterID },
+        { "HIGH CUT",  RetroVerb224AudioProcessor::highCutParameterID },
+        { "MIX",       RetroVerb224AudioProcessor::mixParameterID },
+        { "OUTPUT",    RetroVerb224AudioProcessor::outputParameterID },
+    };
+    for (int i = 0; i < 11; ++i)
+    {
+        auto& knob = knobs[i];
+        knob.parameterID = setups[i].parameterID;
+        knob.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        knob.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        knob.slider.setLookAndFeel (knobLookAndFeel.get());
+        knob.slider.setTitle (setups[i].name);
+        knob.slider.onValueChange = [this] { refreshValueLabels(); };
+        addAndMakeVisible (knob.slider);
 
-    decayAttachment     = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::decayParameterID, decaySlider.slider);
-    mixAttachment       = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::mixParameterID, mixSlider.slider);
-    outputAttachment    = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::outputParameterID, outputSlider.slider);
-    widthAttachment     = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::widthParameterID, widthSlider.slider);
-    preDelayAttachment  = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::preDelayParameterID, preDelaySlider.slider);
-    bassDecayAttachment = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::bassDecayParameterID, bassDecaySlider.slider);
-    dampingAttachment   = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::dampingParameterID, dampingSlider.slider);
-    diffusionAttachment = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::diffusionParameterID, diffusionSlider.slider);
-    chorusAttachment    = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::chorusParameterID, chorusSlider.slider);
-    lowCutAttachment    = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::lowCutParameterID, lowCutSlider.slider);
-    highCutAttachment   = std::make_unique<SliderAttachment> (apvts, RetroVerb224AudioProcessor::highCutParameterID, highCutSlider.slider);
+        knob.nameLabel.setText (setups[i].name, juce::dontSendNotification);
+        knob.nameLabel.setFont (trackedFont (i < 5 ? 12.0f : 11.0f, juce::Font::plain, 0.12f));
+        knob.nameLabel.setColour (juce::Label::textColourId, labelColour);
+        knob.nameLabel.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (knob.nameLabel);
 
-    // Version from the project definition (CMake project VERSION via
-    // ProjectInfo), never hard-coded separately.
+        knob.valueLabel.setFont (monoFont (i < 5 ? 13.0f : 12.0f));
+        knob.valueLabel.setColour (juce::Label::textColourId, lcdBlue);
+        knob.valueLabel.setJustificationType (juce::Justification::centred);
+        addAndMakeVisible (knob.valueLabel);
+
+        knobAttachments[i] = std::make_unique<SliderAttachment> (apvts, setups[i].parameterID, knob.slider);
+    }
+    refreshValueLabels();
+
+    // Version from the project definition (CMake project VERSION
+    // via ProjectInfo), never hard-coded separately.
     versionLabel.setText ("v" + juce::String (ProjectInfo::versionString), juce::dontSendNotification);
-    versionLabel.setFont (juce::FontOptions (11.0f));
-    versionLabel.setJustificationType (juce::Justification::bottomRight);
-    versionLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
+    versionLabel.setFont (juce::FontOptions (10.5f));
+    versionLabel.setJustificationType (juce::Justification::centredRight);
+    versionLabel.setColour (juce::Label::textColourId, juce::Colour (0xff8c9198));
     addAndMakeVisible (versionLabel);
 
-    setSize (680, 380);
-    startTimerHz (10);
+    setSize (720, 420);
+    startTimerHz (15);
 }
-RetroVerb224AudioProcessorEditor::~RetroVerb224AudioProcessorEditor() { stopTimer(); }
 
-void RetroVerb224AudioProcessorEditor::setupRotarySlider (juce::Slider& slider, juce::Label& label,
-                                                         const juce::String& name, int textBoxWidth, int textBoxHeight)
+RetroVerb224AudioProcessorEditor::~RetroVerb224AudioProcessorEditor()
 {
-    slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, textBoxWidth, textBoxHeight);
-    slider.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xff4da3ff));
-    slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff3a3a3a));
-    slider.setColour (juce::Slider::thumbColourId, juce::Colours::whitesmoke);
-    slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::lightgrey);
-    addAndMakeVisible (slider);
-    label.setText (name, juce::dontSendNotification);
-    label.setColour (juce::Label::textColourId, juce::Colours::lightgrey);
-    label.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (label);
+    stopTimer();
+    for (auto& knob : knobs)
+        knob.slider.setLookAndFeel (nullptr);
 }
 
 void RetroVerb224AudioProcessorEditor::timerCallback()
 {
     const bool effectOn = audioProcessor.getValueTreeState()
         .getRawParameterValue (RetroVerb224AudioProcessor::bypassParameterID)->load() < 0.5f;
-    if (powerToggle.getToggleState() != effectOn)
-        powerToggle.setToggleState (effectOn, juce::dontSendNotification);
+    if (powerButton.getToggleState() != effectOn)
+        powerButton.setToggleState (effectOn, juce::dontSendNotification);
 
-    // Keep the A/B highlight and the factory preset display in sync
-    // with changes that did not come from this editor (automation,
-    // state load). While a user preset is shown it owns the display.
+    // Keep the A/B LED, the program display and the factory preset
+    // display in sync with changes that did not come from this
+    // editor (automation, state load). While a user preset is
+    // shown it owns the preset display.
     updateABButtons();
+    refreshProgramDisplay();
     if (currentUserPresetName.isEmpty())
         refreshPresetSelectionDisplay();
+    refreshValueLabels();
+}
+
+void RetroVerb224AudioProcessorEditor::refreshValueLabels()
+{
+    auto& apvts = audioProcessor.getValueTreeState();
+    for (auto& knob : knobs)
+    {
+        // parameterID is still null for knobs not set up yet (the
+        // first attachment already fires onValueChange during
+        // construction).
+        if (knob.parameterID == nullptr)
+            continue;
+        if (auto* param = apvts.getParameter (knob.parameterID))
+        {
+            const auto text = param->getCurrentValueAsText();
+            if (knob.valueLabel.getText() != text)
+                knob.valueLabel.setText (text, juce::dontSendNotification);
+        }
+    }
+}
+
+void RetroVerb224AudioProcessorEditor::refreshProgramDisplay()
+{
+    const int index = (int) audioProcessor.getValueTreeState()
+        .getRawParameterValue (RetroVerb224AudioProcessor::programParameterID)->load();
+    if (index >= 0 && index < programNames.size())
+        programBox.setDisplayedText (programNames[index].toUpperCase());
 }
 
 //==============================================================================
-// Preset menu (editor's own PopupMenu, see PresetMenuButton in the
-// header): factory presets (IDs 1..13, driven through the preset
-// parameter), user presets (IDs 1000+index, applied from their JSON
-// files), and the save / delete actions (IDs 9001 / 9002). Item IDs
-// are resolved against the name list refreshed at menu-open time.
+// Preset menu (template pattern, v1.3.0): factory presets (ids
+// 1..13, driven through the preset parameter exactly as before),
+// user presets (ids 1000+index, applied from their JSON files),
+// and the save / delete actions (ids 9001 / 9002). The editor's
+// own PopupMenu reports every chosen id - including the currently
+// shown preset - and 0 when dismissed, so re-selecting re-applies
+// and cancelling changes nothing.
 
 namespace
 {
 constexpr int userPresetIdBase = 1000;
 constexpr int saveActionId = 9001;
 constexpr int deleteActionId = 9002;
-const juce::StringArray factoryPresetNames {
-    "Init", "Vocal Hall", "80s Plate", "Small Room", "Long Hall",
-    "Concert Hall B", "Concert Hall A", "Large Hall B", "Vocal Plate",
-    "Percussion Plate", "Acoustic Chamber", "Room A",
-    "Constant Density Plate"
-};
 } // namespace
 
 void RetroVerb224AudioProcessorEditor::openPresetMenu()
 {
-    // The editor's own preset menu, with the currently shown item
-    // ticked. A PopupMenu reports every chosen id - including the
-    // currently shown preset - and reports 0 when dismissed, so
-    // re-selecting applies and cancelling changes nothing. Reached
-    // from a plain button click with no ComboBox menuActive latch
-    // in between (see the header), so it runs on every click.
     userPresetNames = audioProcessor.getUserPresetNames();
     juce::PopupMenu menu;
     const int currentId = currentPresetMenuId();
@@ -207,8 +431,8 @@ void RetroVerb224AudioProcessorEditor::openPresetMenu()
         menu.addSeparator();
         menu.addSectionHeader ("User Presets");
         for (int i = 0; i < userPresetNames.size(); ++i)
-            menu.addItem (userPresetIdBase + i, "User: " + userPresetNames[i], true,
-                          currentId == userPresetIdBase + i);
+            menu.addItem (userPresetIdBase + i, "User: " + userPresetNames[i],
+                          true, currentId == userPresetIdBase + i);
     }
     menu.addSeparator();
     menu.addItem (saveActionId, "Save Current as User Preset...");
@@ -221,7 +445,7 @@ void RetroVerb224AudioProcessorEditor::openPresetMenu()
             self->handlePresetMenuResult (result);
     };
     if (presetMenuPresenter != nullptr)
-        presetMenuPresenter (menu, callback);   // test hook only
+        presetMenuPresenter (menu, callback); // test hook only
     else
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetBox), callback);
 }
@@ -229,7 +453,7 @@ void RetroVerb224AudioProcessorEditor::openPresetMenu()
 void RetroVerb224AudioProcessorEditor::handlePresetMenuResult (int result)
 {
     if (result == 0)
-        return;   // dismissed: change nothing
+        return; // dismissed: change nothing
     displayedPresetId = result;
     applyPresetMenuChoice (result);
     refreshPresetSelectionDisplay();
@@ -242,18 +466,18 @@ int RetroVerb224AudioProcessorEditor::currentPresetMenuId()
         const int idx = userPresetNames.indexOf (currentUserPresetName);
         if (idx >= 0)
             return userPresetIdBase + idx;
-        currentUserPresetName.clear(); // the file vanished; fall back
+        currentUserPresetName.clear(); // file vanished; fall back
     }
-    const int preset = (int) audioProcessor.getValueTreeState()
+    const int factoryIndex = (int) audioProcessor.getValueTreeState()
         .getRawParameterValue (RetroVerb224AudioProcessor::presetParameterID)->load();
-    return juce::jlimit (0, factoryPresetNames.size() - 1, preset) + 1;
+    return juce::jlimit (0, factoryPresetNames.size() - 1, factoryIndex) + 1;
 }
 
 void RetroVerb224AudioProcessorEditor::rebuildPresetMenu()
 {
     // The menu items live only in openPresetMenu()'s PopupMenu (the
     // trigger button holds no item list), so rebuilding just
-    // refreshes the user preset names and the display.
+    // refreshes the names and the display.
     userPresetNames = audioProcessor.getUserPresetNames();
     refreshPresetSelectionDisplay();
 }
@@ -267,7 +491,7 @@ void RetroVerb224AudioProcessorEditor::refreshPresetSelectionDisplay()
         text = "User: " + userPresetNames[displayedPresetId - userPresetIdBase];
     else if (displayedPresetId >= 1 && displayedPresetId <= factoryPresetNames.size())
         text = factoryPresetNames[displayedPresetId - 1];
-    presetBox.setDisplayedText (text);
+    presetBox.setDisplayedText (text.toUpperCase());
 }
 
 void RetroVerb224AudioProcessorEditor::applyPresetMenuChoice (int id)
@@ -283,10 +507,10 @@ void RetroVerb224AudioProcessorEditor::applyPresetMenuChoice (int id)
             param->endChangeGesture();
             // If this preset was already current, setting the
             // parameter changed nothing, so the processor's change
-            // poll would never re-apply it; the explicit request
-            // makes the re-selection land. When the value DID
-            // change, the request is consumed harmlessly and the
-            // preset is still applied exactly once.
+            // poll would never re-apply it; the request makes the
+            // next poll apply it once. When the value DID change
+            // the request is harmless - the preset is still
+            // applied exactly once either way.
             audioProcessor.requestPresetReapply (id - 1);
         }
         return;
@@ -312,6 +536,44 @@ void RetroVerb224AudioProcessorEditor::applyPresetMenuChoice (int id)
         deleteUserPresetFlow();
         return;
     }
+}
+
+//==============================================================================
+// Program menu: same pattern; choosing a program drives the
+// program parameter exactly as the old ComboBox attachment did
+// (the wet-fade on program change is processor-side, unchanged).
+void RetroVerb224AudioProcessorEditor::openProgramMenu()
+{
+    juce::PopupMenu menu;
+    const int current = (int) audioProcessor.getValueTreeState()
+        .getRawParameterValue (RetroVerb224AudioProcessor::programParameterID)->load();
+    for (int i = 0; i < programNames.size(); ++i)
+        menu.addItem (i + 1, programNames[i], true, current == i);
+    ++programMenuOpenCount;
+    juce::Component::SafePointer<RetroVerb224AudioProcessorEditor> safeThis (this);
+    auto callback = [safeThis] (int result)
+    {
+        if (auto* self = safeThis.getComponent())
+            self->handleProgramMenuResult (result);
+    };
+    if (programMenuPresenter != nullptr)
+        programMenuPresenter (menu, callback); // test hook only
+    else
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&programBox), callback);
+}
+
+void RetroVerb224AudioProcessorEditor::handleProgramMenuResult (int result)
+{
+    if (result < 1 || result > programNames.size())
+        return; // dismissed: change nothing
+    if (auto* param = audioProcessor.getValueTreeState()
+            .getParameter (RetroVerb224AudioProcessor::programParameterID))
+    {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost (param->convertTo0to1 ((float) (result - 1)));
+        param->endChangeGesture();
+    }
+    refreshProgramDisplay();
 }
 
 void RetroVerb224AudioProcessorEditor::saveUserPresetFlow()
@@ -432,63 +694,81 @@ void RetroVerb224AudioProcessorEditor::updateABButtons()
         abButtonB.setToggleState (! aActive, juce::dontSendNotification);
 }
 
-void RetroVerb224AudioProcessorEditor::paint (juce::Graphics& g) { g.fillAll (juce::Colour (0xff202024)); }
+void RetroVerb224AudioProcessorEditor::paint (juce::Graphics& g)
+{
+    const auto bounds = getLocalBounds().toFloat();
+    juce::ColourGradient gradient (panelTop, 0.0f, 0.0f,
+                                   panelBottom, 0.0f, bounds.getHeight(), false);
+    g.setGradientFill (gradient);
+    g.fillRect (bounds);
+
+    // Subtle brushed-metal vertical lines
+    g.setColour (juce::Colours::white.withAlpha (0.015f));
+    for (int x = 0; x < getWidth(); x += 3)
+        g.drawVerticalLine (x, 0.0f, bounds.getHeight());
+
+    g.setColour (panelBorder);
+    g.drawRect (bounds.reduced (0.5f), 1.0f);
+
+    // Corner screws
+    for (auto centre : { juce::Point<float> (14.0f, 14.0f),
+                         juce::Point<float> ((float) getWidth() - 14.0f, 14.0f),
+                         juce::Point<float> (14.0f, (float) getHeight() - 14.0f),
+                         juce::Point<float> ((float) getWidth() - 14.0f, (float) getHeight() - 14.0f) })
+    {
+        g.setColour (juce::Colour (0xff2c2e32));
+        g.fillEllipse (centre.x - 5.0f, centre.y - 5.0f, 10.0f, 10.0f);
+        g.setColour (juce::Colour (0xff60646a));
+        g.drawEllipse (centre.x - 5.0f, centre.y - 5.0f, 10.0f, 10.0f, 1.0f);
+        g.setColour (juce::Colour (0xff141517));
+        g.drawLine (centre.x - 3.0f, centre.y, centre.x + 3.0f, centre.y, 1.0f);
+    }
+
+    // LCD frames behind the top-row value labels
+    for (const auto& box : valueBoxBounds)
+    {
+        if (box.isEmpty())
+            continue;
+        const auto fb = box.toFloat();
+        g.setColour (lcdBg);
+        g.fillRoundedRectangle (fb, 3.0f);
+        g.setColour (juce::Colour (0xff05070a));
+        g.drawRoundedRectangle (fb.reduced (0.5f), 3.0f, 1.0f);
+        g.setColour (juce::Colours::white.withAlpha (0.07f));
+        g.drawRoundedRectangle (fb.reduced (1.5f), 2.0f, 1.0f);
+    }
+}
 
 void RetroVerb224AudioProcessorEditor::resized()
 {
-    auto area = getLocalBounds().reduced (16); // 648 x 348, y 16..364
+    titleLabel.setBounds (0, 12, getWidth(), 32);
 
-    titleLabel.setBounds (area.removeFromTop (30));
-    area.removeFromTop (6);
+    programBox.setBounds (36, 58, 264, 34);
+    presetBox.setBounds (312, 58, 208, 34);
+    abButtonA.setBounds (532, 58, 44, 34);
+    abCopyButton.setBounds (582, 58, 28, 34);
+    abButtonB.setBounds (616, 58, 44, 34);
+    powerButton.setBounds (648, 52, 56, 60);
 
-    // Selector row: 64+6+170 + 12 + 56+6+152 + 8 + 26+4+28+4+26
-    // + 8 + 76 = 646 <= 648 (slack 2). The v1.2 copy button (28+4)
-    // is paid for by narrowing the preset combo 168 -> 152.
-    auto selectorRow = area.removeFromTop (28);
-    powerToggle.setBounds (selectorRow.removeFromRight (76));
-    selectorRow.removeFromRight (8);
-    abButtonB.setBounds (selectorRow.removeFromRight (26));
-    selectorRow.removeFromRight (4);
-    abCopyButton.setBounds (selectorRow.removeFromRight (28));
-    selectorRow.removeFromRight (4);
-    abButtonA.setBounds (selectorRow.removeFromRight (26));
-    selectorRow.removeFromRight (8);
-    programLabel.setBounds (selectorRow.removeFromLeft (64));
-    selectorRow.removeFromLeft (6);
-    programBox.setBounds (selectorRow.removeFromLeft (170));
-    selectorRow.removeFromLeft (12);
-    presetLabel.setBounds (selectorRow.removeFromLeft (56));
-    selectorRow.removeFromLeft (6);
-    presetBox.setBounds (selectorRow.removeFromLeft (152));
-    area.removeFromTop (10);
-
-    // Row A (150 high): Decay 200 wide, then 3 knobs across the remaining 436.
-    auto rowA = area.removeFromTop (150);
+    const int rowACentres[5] = { 84, 222, 360, 498, 636 };
+    for (int i = 0; i < 5; ++i)
     {
-        auto column = rowA.removeFromLeft (200);
-        decaySlider.label.setBounds (column.removeFromTop (20));
-        decaySlider.slider.setBounds (column.removeFromTop (130));
-    }
-    rowA.removeFromLeft (12);
-    const int knobWidthA = rowA.getWidth() / 3; // 436 / 3 = 145
-    for (auto* item : { &mixSlider, &outputSlider, &widthSlider })
-    {
-        auto column = rowA.removeFromLeft (knobWidthA);
-        item->label.setBounds (column.removeFromTop (20));
-        item->slider.setBounds (column.removeFromTop (130));
-    }
-    area.removeFromTop (6);
-
-    // Row B (98 high): 7 knobs across the width (7 x 92 = 644 <= 648).
-    auto rowB = area.removeFromTop (98);
-    const int knobWidthB = rowB.getWidth() / 7; // 648 / 7 = 92
-    for (auto* item : { &preDelaySlider, &bassDecaySlider, &dampingSlider, &diffusionSlider, &chorusSlider, &lowCutSlider, &highCutSlider })
-    {
-        auto column = rowB.removeFromLeft (knobWidthB);
-        item->label.setBounds (column.removeFromTop (18));
-        item->slider.setBounds (column.removeFromTop (80));
+        const int cx = rowACentres[i];
+        knobs[i].nameLabel.setBounds (cx - 69, 114, 138, 20);
+        knobs[i].slider.setBounds (cx - 52, 136, 104, 104);
+        valueBoxBounds[i] = { cx - 46, 248, 92, 22 };
+        knobs[i].valueLabel.setBounds (valueBoxBounds[i]);
     }
 
-    // Bottom-right strip below the content area (content ends at y 344).
-    versionLabel.setBounds (getWidth() - 8 - 70, getHeight() - 16, 70, 14);
+    const int rowBCentres[6] = { 70, 188, 306, 424, 542, 660 };
+    for (int i = 0; i < 6; ++i)
+    {
+        const int cx = rowBCentres[i];
+        auto& knob = knobs[5 + i];
+        knob.nameLabel.setBounds (cx - 59, 284, 118, 18);
+        knob.slider.setBounds (cx - 42, 298, 84, 84);
+        knob.valueLabel.setBounds (cx - 46, 382, 92, 18);
+    }
+
+    versionLabel.setBounds (getWidth() - 80, getHeight() - 18, 54, 14);
 }
